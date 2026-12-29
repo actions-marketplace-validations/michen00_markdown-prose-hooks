@@ -3,6 +3,9 @@
 [![Build Status](https://img.shields.io/github/actions/workflow/status/michen00/markdown-prose-hooks/CI.yml?style=plastic)](https://github.com/michen00/markdown-prose-hooks/actions)
 [![Coverage](https://img.shields.io/codecov/c/github/michen00/markdown-prose-hooks?style=plastic)](https://codecov.io/gh/michen00/markdown-prose-hooks)
 [![Release](https://img.shields.io/github/v/release/michen00/markdown-prose-hooks?style=plastic)](https://github.com/michen00/markdown-prose-hooks/releases)
+[![PyPI](https://img.shields.io/pypi/v/markdown-prose-hooks?style=plastic)](https://pypi.org/project/markdown-prose-hooks/)
+[![Crates.io](https://img.shields.io/crates/v/markdown-prose-hooks?style=plastic)](https://crates.io/crates/markdown-prose-hooks)
+[![GitHub Marketplace](https://img.shields.io/badge/Marketplace-Unwrap%20Markdown%20prose-blue?logo=github&style=plastic)](https://github.com/marketplace/actions/unwrap-markdown-prose)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg?style=plastic)](https://github.com/michen00/markdown-prose-hooks/blob/main/CONTRIBUTING.md)
 [![License](https://img.shields.io/github/license/michen00/markdown-prose-hooks?style=plastic)](https://github.com/michen00/markdown-prose-hooks/blob/main/LICENSE)
 
@@ -29,7 +32,25 @@ Whether those manual breaks reach a reader at all depends on who is rendering. A
 
 The hard part is doing either without destroying the line breaks that carry meaning, and most of this tool is the code that leaves those breaks alone.
 
-There are two implementations, one in Python and one in Rust. They answer to the same conformance corpus and produce the same bytes, so choosing between them changes what it costs to install and to run, never what it does. Both costs are measured in [docs/benchmarks.ipynb](https://github.com/michen00/markdown-prose-hooks/blob/main/docs/benchmarks.ipynb), which reports how the difference varies with the number of files and the amount of text in each.
+There are two implementations, one in Python and one in Rust. They answer to the same conformance corpus and produce the same bytes, so choosing between them changes what it costs to install and to run, never what it does. Both costs are measured in [docs/notebooks/benchmarks/benchmarks.ipynb](https://github.com/michen00/markdown-prose-hooks/blob/main/docs/notebooks/benchmarks/benchmarks.ipynb), which reports how the difference varies with the number of files and the amount of text in each.
+
+## Contents
+
+- [Requirements](#requirements)
+- [Overlap with Prettier](#overlap-with-prettier)
+- [Using it](#using-it)
+  - [As a pre-commit hook](#as-a-pre-commit-hook)
+  - [As a GitHub Action](#as-a-github-action)
+  - [On a pull request body](#on-a-pull-request-body)
+  - [As a command](#as-a-command)
+- [Ignoring files and paragraphs](#ignoring-files-and-paragraphs)
+  - [Whole files, by path](#whole-files-by-path)
+  - [One paragraph, by comment](#one-paragraph-by-comment)
+  - [A run of paragraphs, by comment pair](#a-run-of-paragraphs-by-comment-pair)
+- [How it works](#how-it-works)
+  - [What it leaves alone](#what-it-leaves-alone)
+  - [Known limitations](#known-limitations)
+- [Documentation](#documentation-)
 
 ## Requirements
 
@@ -37,9 +58,33 @@ As a GitHub Action, nothing. The action downloads a prebuilt binary and verifies
 
 As a `pre-commit` hook or a command, Python 3.10 or newer for the Python implementation, or Rust 1.86 or newer for the Rust one. Neither implementation has any dependency beyond its own standard library.
 
+## Overlap with Prettier
+
+[Prettier](https://prettier.io/docs/options#prose-wrap) does this too. Its `proseWrap` option takes three values: `preserve`, the default, leaves prose as written; `always` reflows it to the print width; and `never` joins each paragraph onto one line, which is the transform this tool exists for. On ordinary prose — no badge block, no ignore marker — `prettier --prose-wrap never` and this hook return the same bytes.
+
+If your repository already runs Prettier on Markdown and you are happy letting Prettier format those files, just set `proseWrap: never` in your Prettier configuration — there is no need to add a second tool for a job Prettier already does.
+
+If your repository does *not* run Prettier, installing it just for Markdown formatting forces you to set up Node.js. This tool eliminates that overhead entirely: the action provisions nothing, neither implementation needs Node, and neither has a dependency beyond its own standard library.
+
+This tool differs from Prettier on non-prose lines. Prettier parses the document to a tree and has no notion of a line inside a paragraph, so whatever its parser puts in one paragraph it joins: the run of shield links at the top of a readme folds onto a single line, `**Date:**` and `**Status:**` label rows run together, and `Alex:` and `Sam:` speaker turns become one sentence-shaped blob. This tool reads a line at a time and asks what each line looks like, so those keep their lines while the prose around them joins — [What it leaves alone](#what-it-leaves-alone) is the whole list, and [Known limitations](#known-limitations) is where a shape test is coarser than a parser and this tool is the worse of the two. Line endings are the other standing difference: Prettier's [`endOfLine`](https://prettier.io/docs/options#end-of-line) defaults to `lf` and rewrites a CRLF file on the way through unless it is set to `auto`, whereas this tool has no such option and returns the endings it was given.
+
+Most of those differences do not change what a reader sees. A Markdown file renders a soft break as a space, so a folded badge block and a stacked one produce the same page, and what the fold costs is the diff: one badge per line makes adding a badge a one-line change, and one long line makes it a rewrite of the longest line in the file. Where the difference does reach a reader is where a soft break becomes `<br>` — a GitHub issue, a pull request body, a comment — and there a folded label block puts every field on one line. One case reaches an ordinary file as well: GitHub renders a `> [!NOTE]` callout only while the marker is alone on its line, so joining it leaves a blockquote whose first words are the literal `[!NOTE]`.
+
+Conversely, CommonMark ends a raw HTML block opened by a tag like `<blockquote>` at the next blank line rather than at its closing tag, so Prettier joins nothing after that tag, while this tool closes the block there and unwraps the prose beneath it. Prettier is the more literal reading of the specification there, and it is the only case in the corpus where it joins fewer lines than this tool does.
+
+As [noted below](#a-run-of-paragraphs-by-comment-pair), this tool's ignore directives take their names from Prettier's: `<!-- prettier-ignore -->` covers what comes after it, while `<!-- prettier-ignore-start -->` and its partner tag `<!-- prettier-ignore-end -->` enclose an entire region.
+
+Much of the apparent difference between the two mechanisms comes down to the marker's name. If you replace `unwrap-ignore` with `prettier-ignore` in the corpus cases whose marker Prettier acts on once it is renamed, nearly all of them align. If left as `unwrap-ignore`, almost none do, because Prettier treats a directive it does not know as an ordinary comment.
+
+**Prettier builds a region only out of markers that are direct children of the document.** A matched `prettier-ignore-start` and `prettier-ignore-end` pair inside a blockquote or a list item builds no region at all, so it exempts nothing and says nothing about it. Here the blockquote markers and the indentation come off before the match, so a pair covers what it encloses wherever it is written.
+
+**Prettier's single directive exempts the whole node after it**, so one above a list covers every item in that list, where `<!-- unwrap-ignore -->` covers the next paragraph and is spent on the first item. Neither unit is the right one in general — a node is the larger promise and a paragraph the smaller — and they differ most where the block after the marker has parts.
+
+[docs/notebooks/prettier-parity/prettier-parity.ipynb](https://github.com/michen00/markdown-prose-hooks/blob/main/docs/notebooks/prettier-parity/prettier-parity.ipynb) measures all of this over the conformance corpus, as written and after the rename, against the Prettier version this repository pins rather than one somebody checked once. [docs/notebooks/benchmarks/benchmarks.ipynb](https://github.com/michen00/markdown-prose-hooks/blob/main/docs/notebooks/benchmarks/benchmarks.ipynb) times that Prettier against both implementations, on documents all three return as the same bytes and through `pre-commit`. Running both is possible, and it is the case [As a pre-commit hook](#as-a-pre-commit-hook) covers for any other writer: take a `-check` id and leave the file to Prettier, or keep Prettier off Markdown entirely, which is what this repository does and what [.prettierignore](https://github.com/michen00/markdown-prose-hooks/blob/main/.prettierignore) explains.
+
 ## Using it
 
-Before turning it on, check what else in your repository enforces a line length on Markdown: a rule that wraps prose and a hook that unwraps it will each undo the other on every run. In [markdownlint](https://github.com/DavidAnson/markdownlint/blob/main/doc/md013.md), that rule is `line-length`, which this repository sets to `false`. In [Prettier](https://prettier.io/docs/options#prose-wrap), `proseWrap` leaves prose alone at its default of `preserve` and reflows it to the print width when set to `always`. In [remark-lint](https://github.com/remarkjs/remark-lint/tree/main/packages/remark-lint-maximum-line-length), the rule is `maximum-line-length`.
+Before turning it on, check what else in your repository enforces a line length on Markdown: a rule that wraps prose and a hook that unwraps it will each undo the other on every run. In [markdownlint](https://github.com/DavidAnson/markdownlint/blob/main/doc/md013.md), that rule is `line-length`, which this repository sets to `false`. In [Prettier](https://prettier.io/docs/options#prose-wrap), `proseWrap` leaves prose alone at its default of `preserve` and reflows it to the print width when set to `always` — its third setting, `never`, is the one [Overlap with Prettier](#overlap-with-prettier) above covers, and is not a rule to turn off. In [remark-lint](https://github.com/remarkjs/remark-lint/tree/main/packages/remark-lint-maximum-line-length), the rule is `maximum-line-length`.
 
 ### As a pre-commit hook
 
@@ -48,7 +93,7 @@ Add to `.pre-commit-config.yaml`:
 ```yaml
 repos:
   - repo: https://github.com/michen00/markdown-prose-hooks-py
-    rev: v0.5.0 # Use the latest version
+    rev: v0.5.4 # Use the latest version
     hooks:
       # Pick one. The first rewrites the file; the second only reports.
       - id: unwrap-markdown-prose-py
@@ -86,12 +131,12 @@ Where nothing else does, take the rewriting id and let the hook hold the convent
 ```yaml
 repos:
   - repo: https://github.com/michen00/markdown-prose-hooks-py
-    rev: v0.5.0 # Use the latest version
+    rev: v0.5.4 # Use the latest version
     hooks:
       - id: unwrap-markdown-prose-py-check
 ```
 
-It reports the files that carry manual line breaks and exits non-zero, so the convention is still gated, and the edit is somebody else's to make.
+It reports the files that carry manual line breaks and exits non-zero, so the convention is still gated, and the edit is somebody else's to make. Prettier at `proseWrap: never` is the one writer that argument does not cover, because where the two differ, it has nearly always joined more of the same document rather than undone this hook, and [Overlap with Prettier](#overlap-with-prettier) is about which lines are left to contend over.
 
 #### Alongside `trailing-whitespace`
 
@@ -108,7 +153,7 @@ Add any other extension your Markdown uses, or `*` to treat every file as Markdo
 
 ```yaml
 - uses: actions/checkout@v7
-- uses: michen00/markdown-prose-hooks@v0.5.0
+- uses: michen00/markdown-prose-hooks@v0.5.4
   with:
     write: 'false'
     fail-on-change: 'true'
@@ -145,7 +190,7 @@ permissions:
 
 steps:
   - uses: actions/checkout@v7
-  - uses: michen00/markdown-prose-hooks@v0.5.0
+  - uses: michen00/markdown-prose-hooks@v0.5.4
     id: unwrap
     with:
       write: 'true'
@@ -170,7 +215,7 @@ permissions:
   contents: read
 jobs:
   propose:
-    uses: michen00/markdown-prose-hooks/.github/workflows/unwrap-propose.yml@v0.5.0
+    uses: michen00/markdown-prose-hooks/.github/workflows/unwrap-propose.yml@v0.5.4
 ```
 
 ```yaml
@@ -186,7 +231,7 @@ jobs:
     permissions:
       actions: read
       pull-requests: write
-    uses: michen00/markdown-prose-hooks/.github/workflows/unwrap-comment.yml@v0.5.0
+    uses: michen00/markdown-prose-hooks/.github/workflows/unwrap-comment.yml@v0.5.4
 ```
 
 The contributor then gets one comment, edited in place on every push rather than added to, naming the files, the single command that fixes them, and the patch folded underneath. `workflow_run` matches the **caller's** `name:` and never the reusable file. It fires only for a copy of the workflow already on your default branch, and it does not appear among the pull request's own checks.
@@ -211,7 +256,7 @@ jobs:
   report:
     permissions:
       pull-requests: write
-    uses: michen00/markdown-prose-hooks/.github/workflows/unwrap-pr-body-check.yml@v0.5.0
+    uses: michen00/markdown-prose-hooks/.github/workflows/unwrap-pr-body-check.yml@v0.5.4
 ```
 
 `edited` is the type that matters here and it is not in the default set, which is `opened`, `synchronize` and `reopened`. Editing a body fires `edited` alone. Without it, an author who does what the comment asks — replacing the body with the tidied text — produces no run, and the report stands on a body that is now clean until the next push to the branch.
@@ -224,11 +269,11 @@ jobs:
 | `implementation` | `'auto'` | `auto`, `rust` or `python`. |
 | `python-version` | `'3.13'` | Interpreter for the fallback path, and only there. |
 
-The check appears in the pull request's checks whether or not it fails, because a workflow run contributes an entry for each of its jobs. `fail-on-wrapped` decides what that entry concludes, not whether it exists, which is why the job is named `report`. A consumer can make it a required context while leaving the input unset, and a green entry then says the workflow reported rather than that the body needed nothing.
+The check appears in the pull request's checks whether or not it fails, because a workflow run contributes an entry for each of its jobs. `fail-on-wrapped` decides what that entry concludes, not whether it exists, which is why the job is named `report`. A consumer can make it a required context while leaving the input unset, and a green entry then says the workflow reported rather than that the body needed nothing. The run lists a second entry, `transform`, which runs the action holding no permissions and hands its result to `report`; `report` fails when `transform` does, so the entry to require is still `report`.
 
 `pull_request` covers pull requests from branches in your own repository. It cannot comment on one from a fork, because a fork's `GITHUB_TOKEN` is read-only whatever the caller's `permissions:` block asks for, which is the same constraint the propose and comment pair above exists for. Use `pull_request_target` for fork coverage; the workflow accepts either. Where the comment cannot be posted, the report goes to the job summary and the refusal does not fail the check, because a body nobody can comment on is not a reason to fail a pull request.
 
-The workflow declares no permissions of its own, and the scope belongs on your calling job as above. Only the comment needs one. `comment: false` does more than suppress the comment: it looks for a report an earlier run posted and deletes one it finds, so turning comments off withdraws the report rather than leaving it behind. Where the token can do neither, the run says so and the refusal does not fail the check.
+The job that comments declares no permissions of its own, and the scope belongs on your calling job as above. Only the comment needs one, and the job that runs the action declares an empty set, so it never holds the scope you grant. `comment: false` does more than suppress the comment: it looks for a report an earlier run posted and deletes one it finds, so turning comments off withdraws the report rather than leaving it behind. Where the token can do neither, the run says so and the refusal does not fail the check.
 
 With `comment: false` and `fail-on-wrapped` left off, nothing visible carries the verdict: the check entry is green either way and no summary is written. The `wrapped` output carries it — `"true"`, `"false"`, or empty where the run reached none, as when a bot's body is skipped — and a job with `needs:` on your calling job can read it.
 
@@ -246,10 +291,10 @@ jobs:
   edit:
     permissions:
       pull-requests: write
-    uses: michen00/markdown-prose-hooks/.github/workflows/unwrap-pr-body.yml@v0.5.0
+    uses: michen00/markdown-prose-hooks/.github/workflows/unwrap-pr-body.yml@v0.5.4
 ```
 
-It takes `targets`, `implementation` and `python-version`, and neither `comment` nor `fail-on-wrapped`. It exposes a `rewritten` output — `"true"` when the run rewrote the body and `"false"` when it did not — and a job with `needs:` on your calling job can read it.
+It runs the action in a `transform` job holding no permissions, and writes from an `edit` job that runs no action. It takes `targets`, `implementation` and `python-version`, and neither `comment` nor `fail-on-wrapped`. It exposes a `rewritten` output — `"true"` when the run rewrote the body and `"false"` when it did not — and a job with `needs:` on your calling job can read it.
 
 This writes the change rather than suggesting it, and it cannot tell a deliberate break from a wrapped one. In a file, that guess has evidence: an author who wanted the break would have typed a hard-break marker, and none is there. A body needs no marker, so the guess has no evidence, and a break you meant to keep can be joined. The report is the default for that reason.
 
@@ -332,7 +377,17 @@ the whole point of the paragraph.
 
 It covers one paragraph and is spent by anything else. A blank line between the comment and the paragraph is allowed; a heading, a fence, or any other content in between spends the directive, and the paragraph then unwraps as usual. The other option was to keep the directive active until some later paragraph, and that would let a stray directive exempt text nobody meant to protect. A directive that visibly does nothing is the better failure.
 
-The match is exact, so a comment carrying more than the one word is prose about the tool rather than an instruction to it, and a directive spelled across a multi-line comment is a note to a human. One inside a fenced code block is inert, which is what lets this section print it. Blockquote markers come off first, so `> <!-- unwrap-ignore -->` exempts the quoted paragraph from inside the quote rather than from outside the block it governs.
+The match is exact and it is on the whole of what the comment holds, so a comment carrying more than the one word is prose about the tool rather than an instruction to it. That is the first of three clauses, and where the comment ends is the second rather than no part of the rule: a comment that opens on one line and closes on a later one is the directive when everything between the delimiters is the word and nothing else, and when the closing delimiter ends its line. Text after that delimiter makes it a sentence that happens to close a comment, which is what the one-line form rejects for the same reason and what prettier joins too, measured. The third clause is about quote depth and is a paragraph below. Inside them the form below says exactly what the one-line form says, blank lines inside it included, and it was the one shape where this tool silently lost a break an author had marked.
+
+```markdown
+<!--
+unwrap-ignore
+-->
+The break after this line is
+the whole point of the paragraph.
+```
+
+One inside a fenced code block is inert, which is what lets this section print it, and so is one inside front matter or inside another comment — a comment nested in a comment is content the outer one carries, which is not the bare word. A quoted fence and a quoted HTML block make it inert the same way, at whatever depth they are written at. Blockquote markers come off every line of the comment, the whole stack of them rather than one level at a time, so `> <!-- unwrap-ignore -->` and its multi-line form both exempt the quoted paragraph from inside the quote rather than from outside the block it governs, and both keep governing the paragraph below them however deeply the comment itself is quoted — two and three levels down carry cases, and four answers the same way, measured, in both forms and over an unquoted paragraph. How deeply the *paragraph* is quoted is a separate question with a blunter answer: prose two or more quote levels deep is not joined here at all, with a directive above it or without one, so a directive written at that depth changes no answer and the case pinning this says so rather than appearing to pin the directive. Every line the comment covers has to carry the same number of those markers: one opening at `>` and carrying on at `>>` is not a directive, because a comment whose depth wanders part-way is not one comment's worth of content, and taking off whatever each line happened to carry would exempt a paragraph nobody marked. It is the count and not the characters, so a comment written `>>` on one line, `> >` on the next and `>  >` on the last is one comment at one depth. The directive is unscoped, where prettier's marker is a sibling in the tree it sits in: this one exempts the next paragraph in whatever container that paragraph turns out to be in, so `> <!-- unwrap-ignore -->` above an unquoted paragraph exempts it and prettier joins the same paragraph, measured. That is the other place the two tools part, and it parts the other way from the one above.
 
 This governs one paragraph where `.unwrapignore` and `--exclude` above govern whole files, and like them it reaches all three ways of running the tool, because it travels in the document rather than in anyone's configuration. For a run of paragraphs there is the marker pair below. A directive on a list-marker line is not one — though an indented comment inside a list item ends that item's paragraph wherever it appears, whatever the comment says.
 
@@ -352,7 +407,7 @@ and it would join this too.
 <!-- unwrap-ignore-end -->
 ```
 
-The names follow `prettier-ignore-start` and its partner, so a reader who knows that pair knows this one. Both markers are matched the same way the single directive is — exactly, with blockquote markers off first — and both are inert inside a fenced code block, front matter, or a multi-line comment, which is what lets this section print them. A region suspends the transform rather than narrowing it, so a wrapped list item or blockquote inside one is left as written too, and neither count moves, so `--fail-on-change` passes a file whose only prose is exempt.
+The names follow `prettier-ignore-start` and its partner, so a reader who knows that pair knows this one. Both markers are matched the same way the single directive is — exactly, on the whole of what the comment holds, with the closing delimiter ending its line and the whole blockquote stack off every line of it — so both may be written across a multi-line comment too, and a region opened one way is closed the other. Both are inert inside a fenced code block — a quoted one included, however deep the quote — inside front matter, and inside a comment carrying anything besides the marker, which is what lets this section print them. A region suspends the transform rather than narrowing it, so a wrapped list item or blockquote inside one is left as written too, and neither count moves, so `--fail-on-change` passes a file whose only prose is exempt.
 
 **A missing closing marker exempts the rest of the file**, and the command reports it, naming the file and the line the region opened on. Prettier exempts nothing in that case. This tool goes the other way, because the two failures are not equal: exempting too much declines to improve a file, while exempting too little joins lines somebody marked as unjoinable. The report is what keeps the wider exemption from being silent — nothing changed, so a check would otherwise pass while the file quietly stopped being processed. It is a warning and not an error, and the exit code is unchanged, because a document missing one marker still renders correctly.
 
@@ -367,7 +422,7 @@ The names follow `prettier-ignore-start` and its partner, so a reader who knows 
 The conservative boundary is the feature. Every one of these is left exactly as written:
 
 - Fenced code blocks, including tilde fences and nested longer fences
-- YAML front matter
+- YAML and TOML front matter
 - GFM tables, and any line carrying a pipe outside an inline code span
 - List structure: markers, nesting, indentation, and single-letter enumerators (`a.`, `b)`) as whole lines
 - Blockquote shape, including quoted fences and quoted HTML
@@ -391,10 +446,11 @@ An inline code span opened on one line and closed on the next is not recognized,
 
 ## Documentation [![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/michen00/markdown-prose-hooks)
 
-- [Releases](https://github.com/michen00/markdown-prose-hooks/releases) — what changed in each version, generated from the pull requests it carries
+- [Releases](https://github.com/michen00/markdown-prose-hooks/releases) — what changed in each version
 - [CONTRIBUTING.md](https://github.com/michen00/markdown-prose-hooks/blob/main/CONTRIBUTING.md) — setup, the check gate, the version floor, and the release flow
 - [SECURITY.md](https://github.com/michen00/markdown-prose-hooks/blob/main/SECURITY.md) — supported versions, reporting a vulnerability, and what to check about a release before you run it
 - [corpus/README.md](https://github.com/michen00/markdown-prose-hooks/blob/main/corpus/README.md) — the conformance corpus, which is the specification both implementations answer to
-- [docs/rust-port-design.md](https://github.com/michen00/markdown-prose-hooks/blob/main/docs/rust-port-design.md) — why there is a second implementation, and how it is decomposed
-- [docs/unwrap-pr-body-design.md](https://github.com/michen00/markdown-prose-hooks/blob/main/docs/unwrap-pr-body-design.md) — why a pull request body is a different surface from a file, and what measuring real bodies settles
-- [docs/benchmarks.ipynb](https://github.com/michen00/markdown-prose-hooks/blob/main/docs/benchmarks.ipynb) — what each implementation costs to install and to run
+- [docs/design/rust-port.md](https://github.com/michen00/markdown-prose-hooks/blob/main/docs/design/rust-port.md) — why there is a second implementation, and how it is decomposed
+- [docs/design/unwrap-pr-body.md](https://github.com/michen00/markdown-prose-hooks/blob/main/docs/design/unwrap-pr-body.md) — why a pull request body is a different surface from a file, and what measuring real bodies settles
+- [docs/notebooks/benchmarks/benchmarks.ipynb](https://github.com/michen00/markdown-prose-hooks/blob/main/docs/notebooks/benchmarks/benchmarks.ipynb) — what each implementation costs to install and to run, and how long Prettier takes on the same documents
+- [docs/notebooks/prettier-parity/prettier-parity.ipynb](https://github.com/michen00/markdown-prose-hooks/blob/main/docs/notebooks/prettier-parity/prettier-parity.ipynb) — where this tool and `prettier --prose-wrap never` agree, and every case where they do not

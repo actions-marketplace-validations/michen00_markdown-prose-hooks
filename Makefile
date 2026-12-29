@@ -12,10 +12,39 @@ help: ## Show this help
 		awk 'BEGIN{FS=":.*?## "}{n[NR]=$$1;h[NR]=$$2;if(length($$1)>w)w=length($$1)}\
 			END{for(i=1;i<=NR;i++)printf "  \033[36m%-*s\033[0m %s\n",w,n[i],h[i]}'
 
+# pre-commit refuses to install when core.hooksPath is set, even to the
+# default .git/hooks. Auto-unset only that default (matched by absolute
+# path too); anything else is a real hooks framework, reported rather than
+# overridden.
+#
+# Every worktree shares these hooks, so they run from an environment in the
+# common git directory rather than a worktree's .venv, which goes with it.
+# The dev group holds pre-commit only on Python 3.11 or newer.
 develop: ## Install dependencies and git hooks
 	uv sync
-	uv run pre-commit install --install-hooks
-	uv run pre-commit install --hook-type commit-msg
+	@hookspath="$$(git config --local --get core.hooksPath 2>/dev/null || true)"; \
+	common_hooks_dir="$$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)/hooks"; \
+	if [ -n "$$hookspath" ]; then \
+		case "$$hookspath" in \
+			.git/hooks|"$$common_hooks_dir") \
+				echo "Note: unsetting local core.hooksPath='$$hookspath' (default value) so pre-commit can install." >&2; \
+				git config --local --unset-all core.hooksPath; \
+				;; \
+			*) \
+				echo "Error: core.hooksPath is set to '$$hookspath' (non-default)." >&2; \
+				echo "       pre-commit refuses to install over an explicit core.hooksPath." >&2; \
+				echo "       Point your other hook framework elsewhere, or run" >&2; \
+				echo "       'git config --local --unset-all core.hooksPath' before retrying." >&2; \
+				exit 1; \
+				;; \
+		esac; \
+	fi
+	@common_dir="$$(git rev-parse --path-format=absolute --git-common-dir)" || exit 1; \
+	hooks_venv="$$common_dir/pre-commit-venv"; \
+	UV_PROJECT_ENVIRONMENT="$$hooks_venv" uv sync --frozen --no-install-project --only-group dev \
+		--python '>=3.11' && \
+	"$$hooks_venv/bin/pre-commit" install --install-hooks && \
+	"$$hooks_venv/bin/pre-commit" install --hook-type commit-msg
 	@git config blame.ignoreRevsFile .git-blame-ignore-revs
 
 # The same command CI's `pre-commit` job runs, down to the skip list, so a green

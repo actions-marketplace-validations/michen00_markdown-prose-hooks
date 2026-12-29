@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-One tool, two implementations, one specification. The reasoning behind the corpus, the hooks and the release flow lives in [CONTRIBUTING.md](CONTRIBUTING.md), in [README.md](README.md), in [docs/rust-port-design.md](docs/rust-port-design.md), and in the comments of the config files themselves.
+One tool, two implementations, one specification. The reasoning behind the corpus, the hooks and the release flow lives in [CONTRIBUTING.md](CONTRIBUTING.md), in [README.md](README.md), in [docs/design/rust-port.md](docs/design/rust-port.md), and in the comments of the config files themselves.
 
 ## Commands
 
@@ -22,13 +22,13 @@ One tool, two implementations, one specification. The reasoning behind the corpu
 
 ## Architecture
 
-Each of these is argued out somewhere it can be kept honest: [docs/rust-port-design.md](docs/rust-port-design.md) for the corpus tiers, the invocation channels and the mirrors, [CONTRIBUTING.md](CONTRIBUTING.md) for the fuzzer rule and the version floors, [SECURITY.md](SECURITY.md) for the reusable workflows a consumer calls, and each workflow's own header for what that workflow covers.
+Each of these is argued out somewhere it can be kept honest: [docs/design/rust-port.md](docs/design/rust-port.md) for the corpus tiers, the invocation channels and the mirrors, [CONTRIBUTING.md](CONTRIBUTING.md) for the fuzzer rule and the version floors, [SECURITY.md](SECURITY.md) for the reusable workflows a consumer calls, and each workflow's own header for what that workflow covers.
 
 - **The corpus is the specification; neither implementation is.** A change to what gets joined is a corpus case first, and a divergence the differential fuzzer finds becomes a case before it becomes a fix.
 - **Neither implementation takes a dependency beyond its standard library.**
 - **Exclusion belongs to the tool.** `.unwrapignore` and `--exclude` reach the hooks, the action and the two commands alike, while `pre-commit`'s own `exclude:` key reaches one channel.
 - **The mirrors are generated, never hand-edited**, and a generator change travels with a version bump.
-- **Two version floors are promises rather than preferences.** `requires-python = '>=3.10'` and `rust-version = "1.86"`, and the pinned toolchain refs move with the second.
+- **Two version floors are promises rather than preferences.** `requires-python = '>=3.10'` and `rust-version = "1.86"`, and the Rust version the workflows build and test with moves with the second; `rust-lint` alone pins a recent stable.
 - **A change that breaks a property [SECURITY.md](SECURITY.md) states about a reusable workflow is a security regression rather than a bug.** That covers the fork-safe pair and both halves of the body surface. It has to move that file with it, and `tests/test_workflow_contracts.py` asserts the wiring underneath, since no job here can run any of them.
 - A configuration file that cannot yet take its intended form carries a `DEVIATION, blocked on` comment saying so, and `tests/test_deviations.py` scans the tracked tree for them rather than a list of filenames, so a file that gains one is covered when it arrives.
 
@@ -76,7 +76,7 @@ Their ignore directives are not interchangeable and both demand the end of the l
 
 ## Traps
 
-- **The commit-message gate reads the message, not only the diff.** `codespell` and `gitlint` both run at `commit-msg`, so a message quoting a corpus fixture name can be rejected as a misspelling — a name like `note.md` with a letter dropped, or a glob putting `?` inside a word. Describe such a token instead of quoting it.
+- **The commit-message gate reads the message, not only the diff.** `codespell` runs at `prepare-commit-msg` and `commit-msg`, and `gitlint` at `commit-msg`, so a message quoting a corpus fixture name can be rejected as a misspelling — a name like `note.md` with a letter dropped, or a glob putting `?` inside a word. Describe such a token instead of quoting it. Two hooks there also rewrite the subject: `enhance-scope` adds the file name as the scope of a single-file commit that has none, when the result fits in 50 characters, and `conventional-merge-commit` turns Git's `Merge ...` and `Revert "..."` into `chore: merge ...` and `revert: revert "..."`. The pull request's commit-subject check still holds a rewritten revert to 50 characters, so reword one whose original subject is longer than 33.
 - **`corpus/` is fixture bytes, not prose.** Its cases pin trailing spaces and CRLF on purpose, and this repository runs its own reflowing hook over `types: [markdown]`. Never let a tidying tool near it, and never hand-edit an answer key to make a test pass.
 - **Answer keys are generated, not written.** For the CLI tier, `REGENERATE_CLI_CORPUS=1 uv run python -m pytest tests/test_cli_corpus.py -k <slug>` rewrites `expected/` and `stdout.txt`; `exit_code` in `case.txt` stays the one expectation you state rather than observe. The transform tier has no such path, so produce those keys by running the tool and reviewing the diff.
 - **`pre-commit` refuses to run while `.pre-commit-config.yaml` is modified but unstaged.** Order the commits so a config change is staged when the hook runs.

@@ -1,5 +1,20 @@
 # Contributing
 
+## Contents
+
+- [Reporting something](#reporting-something)
+- [Setup](#setup)
+- [The loop](#the-loop)
+- [Declining to act](#declining-to-act)
+- [The version floor](#the-version-floor)
+- [The second implementation](#the-second-implementation)
+- [The benchmark notebook](#the-benchmark-notebook)
+- [The parity notebook](#the-parity-notebook)
+- [The hook and the action](#the-hook-and-the-action)
+- [Commits and pull requests](#commits-and-pull-requests)
+- [After your pull request merges](#after-your-pull-request-merges)
+- [Releasing](#releasing)
+
 ## Reporting something
 
 [Open an issue](https://github.com/michen00/markdown-prose-hooks/issues/new/choose). The defect form asks for the document as given, the output, the output you wanted, and the reasoning, because those four are what a conformance case is made of, and a report that describes them can become one. It also asks which of the hook ids, the action, or the two commands you ran, and the `rev:` you had pinned; behavior differs between them and between versions.
@@ -46,7 +61,7 @@ The floor already constrains the code in one place. `Path.read_text(newline=...)
 
 ## The second implementation
 
-There is a Rust crate in this tree — `Cargo.toml`, `src/lib.rs`, `src/bin/`, `tests/corpus.rs` — answering to the same `corpus/` as the Python. Neither implementation is the specification; the corpus is, which is what makes parity checkable rather than asserted. `make rust-test` and `make rust-lint` run it, and its MSRV lives in `rust-version` and in the pinned toolchain refs, which move together. `rust-test-stable` is the exception and floats on purpose: it asks whether the crate still builds on a current toolchain, and it does not gate a pull request, so an upstream release cannot block one. Why there is a second implementation at all, and why it is decomposed the way it is, is [docs/rust-port-design.md](docs/rust-port-design.md).
+There is a Rust crate in this tree — `Cargo.toml`, `src/lib.rs`, `src/bin/`, `tests/corpus.rs` — answering to the same `corpus/` as the Python. Neither implementation is the specification; the corpus is, which is what makes parity checkable rather than asserted. `make rust-test` and `make rust-lint` run it, and its MSRV lives in `rust-version` and in the toolchain refs the build and test jobs pin, which move together. `rust-lint` pins a recent stable instead, because clippy reads `rust-version` as its MSRV and a newer clippy knows more lints, so `make rust-lint` on an older toolchain can pass what CI fails. `rust-test-stable` is the exception and floats on purpose: it asks whether the crate still builds on a current toolchain, and it does not gate a pull request, so an upstream release cannot block one. Why there is a second implementation at all, and why it is decomposed the way it is, is [docs/design/rust-port.md](docs/design/rust-port.md).
 
 Both implementations answer both tiers, and `make parity` builds the release binary and runs `corpus/cli/` against each in turn. Run it on its own when you have touched anything the CLI reaches.
 
@@ -58,23 +73,47 @@ Adding a fragment to that bank is cheap and worth doing whenever a hazard has no
 
 ## The benchmark notebook
 
-[docs/benchmarks.ipynb](docs/benchmarks.ipynb) measures how much slower the Python implementation is to run, and what each implementation costs to install. Which implementation to use is decided in the README, on grounds the notebook does not measure. The notebook is committed with its outputs, and its charts are committed beside it as SVG, because GitHub renders a notebook from what the file holds rather than by running it. The cell that writes the charts records why SVG rather than PNG.
+[docs/notebooks/benchmarks/benchmarks.ipynb](docs/notebooks/benchmarks/benchmarks.ipynb) measures how much slower the Python implementation is to run, what each implementation costs to install, and how long Prettier takes on the same documents, through its command line and through `pre-commit`. Which implementation to use is decided in the README, on grounds the notebook does not measure. The notebook is committed with its outputs, and its charts are committed beside it as SVG, because GitHub renders a notebook from what the file holds rather than by running it. The cell that writes the charts records why SVG rather than PNG.
 
-Every measured figure in it is computed by the cell above it, so no measurement is written into the prose. The numbers the prose does spell out are counts of what a cell does — how many programs a timing cell runs, how many of the points fall in the first quarter of an ordinary axis — and those move with the cell's own constants rather than with a measurement. Cells that state a result also check it, and print what went wrong in place of the result: that both implementations returned the same bytes and the same exit code, that no file changed underneath the run, and that no median sits too far above its own minimum. A check that fails is the notebook working.
+Every measured figure in it is computed by the cell above it, so no measurement is written into the prose. The numbers the prose does spell out are counts of what a cell does — how many programs a timing cell runs, how many of the points fall in the first quarter of an ordinary axis — and those move with the cell's own constants rather than with a measurement. Cells that state a result also check it, and print what went wrong in place of the result: that both implementations returned the same bytes and the same exit code, that Prettier returned those bytes too on every document its comparison counts as matching, that no file changed underneath the run, and that no median sits too far above its own minimum. A check that fails is the notebook working.
 
 The notebook is the source of truth for its own content, so edit it directly. Re-execute it with the kernel named:
 
 ```bash
-uv run jupyter nbconvert --to notebook --execute --inplace \
+uv run --python 3.13 jupyter nbconvert --to notebook --execute --inplace \
   --ExecutePreprocessor.kernel_name=python3 \
-  --ExecutePreprocessor.timeout=1800 docs/benchmarks.ipynb
+  --ExecutePreprocessor.timeout=1800 docs/notebooks/benchmarks/benchmarks.ipynb
 ```
 
-Both flags matter. Without `kernel_name`, nbconvert runs whichever kernel the notebook's own metadata names, and opening the notebook in an editor rewrites that metadata to the kernel used there — which is how this notebook once reported an interpreter that had run none of its timings. Execution carries no per-cell timeout by default — nbconvert hands that to nbclient, whose `timeout` trait defaults to `None` — so a stuck kernel would hang the run rather than fail it. The flag sets a ceiling where there was none, and several of these cells need minutes.
+All three matter. Without `kernel_name`, nbconvert runs whichever kernel the notebook's own metadata names, and opening the notebook in an editor rewrites that metadata to the kernel used there — which is how this notebook once reported an interpreter that had run none of its timings. Execution carries no per-cell timeout by default — nbconvert hands that to nbclient, whose `timeout` trait defaults to `None` — so a stuck kernel would hang the run rather than fail it. The flag sets a ceiling where there was none, and several of these cells need minutes. And `--python` decides which interpreter the Python timings measure, and which matplotlib draws the charts whenever `uv.lock` resolves more than one. Two matplotlib versions lay a chart out differently enough to rewrite every path coordinate in the SVG, so a run that moved no figure would arrive as several hundred lines of chart diff, which nothing else here would catch, since the parity check reads the JSON beside its notebook rather than the chart. Left unpinned, `uv` builds the environment at the newest interpreter it can find. The pin is not the supported floor, which installs neither `jupyter` nor `matplotlib`. `tests/test_chart_provenance.py` fails when a committed chart names a matplotlib other than the one the lock resolves.
 
 Build the release binary before the run rather than during it, and leave the machine otherwise idle. These are process timings a few milliseconds long, so a test suite running alongside them arrives as a failed check rather than as a slower number.
 
+The Prettier sections also need `node` and `npm` on your `PATH`, which `make develop` does not install, and they reach the npm registry and a Python package index while they build their `pre-commit` hook environments. They time the Prettier that the `rev:` on the Prettier mirror in `.pre-commit-config.yaml` pins, and the page prints its version. A bump to that pin therefore leaves the page describing the Prettier it names rather than stating a wrong figure, so re-execute when the comparison should describe the newer Prettier rather than on every bump.
+
 Re-execute whenever a code cell changes, including a change `ruff-check --fix` makes for you when you commit. That hook reaches the notebook through `types_or: [python, pyi, jupyter]`, so a source line can move while every output stays as it was, and the page then describes code that is no longer above it. Re-execute when the Python implementation changes: `uv sync` installs the package in editable mode, so an edit under `src/markdown_prose_hooks/` reaches every Python timing without a reinstall. Re-execute when `Cargo.toml`'s release profile changes or the Rust binary is rebuilt, because the page quotes the optimization level and the binary's size. Nothing about this repository's history calls for a run: the notebook does not read the commit it sits on, the files the tree tracks, or whether a release exists, and it generates every file it times, so tagging a release or adding a Markdown file leaves every figure on the page true. Which commit last measured it is what `git log` on the file says. And never edit an output by hand: the outputs are the page, and the only thing that should write them is a run.
+
+## The parity notebook
+
+[docs/notebooks/prettier-parity/prettier-parity.ipynb](docs/notebooks/prettier-parity/prettier-parity.ipynb) measures how far this tool and `prettier --prose-wrap never` agree over `corpus/cases`, and records the counts it reaches in [docs/notebooks/prettier-parity/prettier-parity.json](docs/notebooks/prettier-parity/prettier-parity.json) beside it. The notebook is the page and the JSON is the same run in a form a check can read, so the two are committed together; either one moved without the other is a page describing a measurement nothing made.
+
+The notebook is the source of truth for its own content, so edit it directly. Re-execute it with the kernel named:
+
+```bash
+uv run --python 3.13 jupyter nbconvert --to notebook --execute --inplace \
+  --ExecutePreprocessor.kernel_name=python3 \
+  --ExecutePreprocessor.timeout=1800 docs/notebooks/prettier-parity/prettier-parity.ipynb
+```
+
+All three matter for the reasons the benchmark notebook gives above. The rule about an idle machine does not follow them across: this notebook times nothing, so a busy machine costs it a slower run rather than a wrong figure.
+
+The run also needs `node` and `npm` on your `PATH`, which `make develop` does not install. The first code cell uses `npm install` to fetch the prettier version that `docs/notebooks/prettier-parity/package.json` pins from the npm registry into a directory under `/tmp`, and every measurement then runs it with `node`. Neither the notebook nor `prettier-parity.yml` pins a Node version, because the version that decides the answer is prettier's, and both print which Node ran.
+
+Re-execute whenever a code cell changes, including a change `ruff-check --fix` makes for you when you commit, whenever the corpus gains a case or an answer key moves, and whenever that pin moves. Dependabot raises the pin in a pull request labeled `do not auto-merge`, which `bot-automerge.yml` leaves alone: re-execute on that branch, then merge it. The pin is not the `rev:` on the Prettier hook in `.pre-commit-config.yaml`, which formats only JSON and YAML, so a pre-commit.ci bump of that hook needs no re-run.
+
+`prettier-parity.yml` runs the same measurement on every pull request, at the prettier version that `package.json` pins, and compares what it computes against `docs/notebooks/prettier-parity/prettier-parity.json`. It reads the JSON rather than the notebook's bytes: every code cell stores execution timestamps, so a re-run rewrites those whether or not a number moved.
+
+When that check goes red it names each count that moved, with the value recorded and the value measured. The remedy is the command above — re-execute, commit the notebook and the JSON in one change, and say in the message that the figures were re-measured. Never edit the JSON or an output by hand; they are what a run wrote, and a hand-edited count is a red check turned green against nothing.
 
 ## The hook and the action
 
@@ -84,7 +123,9 @@ The hook and the action share the CLI and nothing else. A green test suite says 
 
 Fork, branch, and open a pull request; `main` takes no direct pushes. A pull request merges once it has one approving review, every review thread resolved, and the required contexts green. Squash is the only merge method enabled, which is why the title matters below.
 
-Write Conventional Commit messages with imperative, lowercase subjects of 50 characters or fewer. Commit atomically — one concern per commit. Pull request titles become the squash subject with a space and `(#N)` appended, so write them the same way and short enough that the subject is still 50 characters or fewer once the number is on it.
+Write Conventional Commit messages with imperative, lowercase subjects of 50 characters or fewer. Commit atomically — one concern per commit. Pull request titles become the squash subject with a space and `(#N)` appended, so write them the same way, 50 characters or fewer as typed — the number GitHub appends is the platform's and is not counted.
+
+`pr-mechanical-checks.yml` enforces both on every pull request: it checks commit subjects itself, and checks the title and body with [michen00/pr-checks](https://github.com/michen00/pr-checks), which warns when the body drops one of the template's three headings and fails on a code fence without a language tag. Check commit subjects before pushing with `uv run --no-project python -m checks.check_commit_messages`. A bot-authored pull request is exempt from the title and body checks, and bot-authored commits from the subject check.
 
 `coverage` is deliberately not a required context — it mints its credential through OIDC, which a pull request from a fork cannot be granted, so requiring it would block outside contribution permanently. And a commit whose author email is not linked to your GitHub account asks for a second approval, under a rule that gives no reason on the page; linking the address in your account settings clears it.
 
@@ -102,6 +143,8 @@ make check
 git status --short      # anything listed has to be committed before the tag
 # open a pull request and let it merge, then tag the commit that landed:
 git fetch origin && git switch main && git merge --ff-only origin/main
+# preview the release notes:
+GITHUB_TOKEN="$(gh auth token)" uv run --locked --only-group release git-cliff --unreleased --tag vX.Y.Z --strip all
 git tag -s vX.Y.Z -m 'vX.Y.Z'
 git push origin vX.Y.Z
 ```
@@ -114,7 +157,7 @@ The tag is not the end of the checking. `release.yml`'s `verify` job re-runs bot
 
 One gate sits after the publishes, and it is the only one there: `alias` waits on `smoke`, so a red smoke run leaves `@v0` pointing at the previous release while the version itself has already shipped. Nothing else in the flow waits on it, because moving a tag is reversible and a publish is not.
 
-`make bump` moves every version pin at once, and writes nothing at all if it cannot find one of them. The files carrying the number are not alike: the two manifests, the two lockfiles derived from them, the readme snippets a consumer copies, and the `uses:` pin in each reusable workflow that runs the action. Naming a subset of that list here is what let `v0.1.1` ship with the propose pin a release behind, against the comment directly above it, so the list lives in `scripts/bump_version.py`, where it runs, rather than in this sentence. The tag matches what the bump wrote.
+`make bump` moves every version pin at once, and writes nothing at all if it cannot find one of them. The files carrying the number are not alike: the two manifests, the two lockfiles derived from them, and the readme snippets a consumer copies. Naming a subset of that list here is what let `v0.1.1` ship with a reusable workflow's pin a release behind, so the list lives in `scripts/bump_version.py`, where it runs, rather than in this sentence. The reusable workflows carry no number now: they reach the action through `$/`, at the commit they were read from. The tag matches what the bump wrote.
 
 Registry publication is irreversible: a version cannot be re-uploaded and a name cannot be reused, so `cargo publish --dry-run` and `twine check` are worth running before the tag rather than discovering a packaging error after the number is spent. If one registry job succeeds and the other fails, retagging will not recover the consumed version — move to the next patch. It is refused as well as useless: a ruleset on all three repositories freezes `refs/tags/v*.*.*` against update and deletion, with no bypass for anybody, so a version tag is written once. `v0` does not match that pattern and is the one tag the release flow moves. A second ruleset, over `refs/tags/v*`, stops any of them being deleted, `v0` included. Moving is the only thing the alias should be able to do. Turning the rule off is the only way past it, which is the point — that is a deliberate and visible act rather than something a `--force` does quietly.
 

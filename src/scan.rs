@@ -111,24 +111,33 @@ pub fn has_hard_break(body: &str) -> bool {
     body.ends_with('\\') || body.ends_with("  ")
 }
 
-/// `_starts_front_matter`: `---` on line one with a reachable closer below it.
+/// `_front_matter_closers`: the lines that close the front matter on line one.
 ///
-/// A bare `---` is ambiguous between front matter and a thematic break, so it
-/// only counts when a closing `---` or `...` exists somewhere later. The scan is
-/// unbounded on purpose: a bounded one corrupts a long YAML header.
+/// `---` opens YAML, closed by `---` or `...`, and `+++` opens TOML, closed only
+/// by `+++`. A bare `---` is ambiguous between front matter and a thematic break,
+/// so an opener only counts when one of its closers exists somewhere later, and
+/// the slice is empty otherwise. The scan is unbounded on purpose: a bounded one
+/// corrupts a long YAML header.
 #[must_use]
-pub fn starts_front_matter(lines: &[&str]) -> bool {
+pub fn front_matter_closers(lines: &[&str]) -> &'static [&'static str] {
     let Some(first) = lines.first() else {
-        return false;
+        return &[];
     };
     let opener = split_eol(first).0;
     // `removeprefix` leaves the string alone when the prefix is absent.
-    if opener.strip_prefix('\u{feff}').unwrap_or(opener) != "---" {
-        return false;
-    }
-    lines[1..]
+    let closers: &'static [&'static str] = match opener.strip_prefix('\u{feff}').unwrap_or(opener) {
+        "---" => &["---", "..."],
+        "+++" => &["+++"],
+        _ => return &[],
+    };
+    if lines[1..]
         .iter()
-        .any(|line| matches!(split_eol(line).0, "---" | "..."))
+        .any(|line| closers.contains(&split_eol(line).0))
+    {
+        closers
+    } else {
+        &[]
+    }
 }
 
 /// `_MATCH_FENCE`: return `(fence_char, fence_len)` for a fenced code opener.
@@ -200,6 +209,36 @@ pub fn strip_blockquote_prefix(body: &str) -> &str {
         Some(end) => &body[end..],
         None => body,
     }
+}
+
+/// `_split_blockquote_stack`: how many levels `body` opens with, and the rest.
+///
+/// Depth rather than the prefix text, because `>x`, `> x` and `  >  > x` are
+/// one quote to every renderer. Counting `>` is exact, since the pattern
+/// admits nothing else but spaces.
+#[must_use]
+pub fn split_blockquote_stack(body: &str) -> (usize, &str) {
+    match match_blockquote_prefix(body) {
+        Some(end) => (body[..end].matches('>').count(), &body[end..]),
+        None => (0, body),
+    }
+}
+
+/// `_peel_blockquote_levels`: `body` with up to `levels` levels taken off.
+///
+/// A literal's delimiter is read under the depth that armed it rather than
+/// under the whole stack, because `>` closes a declaration and is also a
+/// marker.
+#[must_use]
+pub fn peel_blockquote_levels(body: &str, levels: usize) -> &str {
+    let mut rest = body;
+    for _ in 0..levels {
+        let Some(end) = match_blockquote_once(rest) else {
+            break;
+        };
+        rest = &rest[end..];
+    }
+    rest
 }
 
 /// `_MATCH_LIST_MARKER`: return `(prefix, content_col, rest)`.
@@ -362,7 +401,11 @@ pub fn match_opening_html_block(body: &str) -> Option<String> {
 #[must_use]
 pub fn match_opening_html_literal_terminator(body: &str) -> Option<&'static str> {
     let stripped = py_trim_start(body);
-    for (opener, terminator) in [("<!--", "-->"), ("<?", "?>"), ("<![CDATA[", "]]>")] {
+    for (opener, terminator) in [
+        (COMMENT_OPEN, COMMENT_CLOSE),
+        ("<?", "?>"),
+        ("<![CDATA[", "]]>"),
+    ] {
         if let Some(tail) = stripped.strip_prefix(opener) {
             if !tail.contains(terminator) {
                 return Some(terminator);
@@ -379,6 +422,12 @@ pub fn match_opening_html_literal_terminator(body: &str) -> Option<&'static str>
     (third.is_ascii_uppercase() && !chars.as_str().contains('>')).then_some(">")
 }
 
+/// `_COMMENT_OPEN`: the delimiter a comment opens on.
+pub const COMMENT_OPEN: &str = "<!--";
+
+/// `_COMMENT_CLOSE`: the delimiter it closes on.
+pub const COMMENT_CLOSE: &str = "-->";
+
 /// `_IGNORE_DIRECTIVE`: the line-level comment directive.
 pub const IGNORE_DIRECTIVE: &str = "unwrap-ignore";
 
@@ -390,14 +439,15 @@ pub const IGNORE_BLOCK_END: &str = "unwrap-ignore-end";
 
 /// `_comment_directive`: the inner word of a single-line HTML comment.
 ///
-/// Only a comment that opens and closes on this line counts, so the inside of a
-/// multi-line comment stays a note to a human. The caller compares the result
-/// exactly, for the same reason in the other direction: a prefix test would read
-/// a sentence about a directive as a use of it, and it would read
-/// `unwrap-ignore-start` as `unwrap-ignore`. The blockquote prefix comes off
-/// first, so a quoted paragraph can be exempted from inside the quote rather
-/// than from outside the block it governs, and a region marker means the same
-/// thing wherever it sits.
+/// This reads a comment that opens and closes on one line. `paragraph.rs`
+/// reads one written across lines by the same three clauses. The whole
+/// blockquote stack comes off every line, and every line carries the same
+/// depth. The content, joined and trimmed, is the marker. The closing
+/// delimiter ends its trimmed line. The caller compares the result exactly, so
+/// a sentence about the directive is not a use of it and `unwrap-ignore-start`
+/// is not `unwrap-ignore`. Taking the whole stack off lets a directive inside a
+/// quote exempt a quoted paragraph, and makes the two forms agree at every
+/// depth.
 ///
 /// Python answers `''` where this answers `None` for `<!-->`, whose delimiters
 /// overlap. Both are compared against non-empty names, so the two agree on every
@@ -406,8 +456,8 @@ pub const IGNORE_BLOCK_END: &str = "unwrap-ignore-end";
 pub fn comment_directive(body: &str) -> Option<&str> {
     let content = py_trim(strip_blockquote_prefix(body));
     let inner = content
-        .strip_prefix("<!--")
-        .and_then(|rest| rest.strip_suffix("-->"))?;
+        .strip_prefix(COMMENT_OPEN)
+        .and_then(|rest| rest.strip_suffix(COMMENT_CLOSE))?;
     Some(py_trim(inner))
 }
 
@@ -713,7 +763,7 @@ mod tests {
         assert_eq!(py_splitlines_keepends("a\r\nb\n"), vec!["a\r\n", "b\n"]);
         assert_eq!(py_splitlines_keepends("a\rb"), vec!["a\r", "b"]);
         assert_eq!(py_splitlines_keepends("a\n\n"), vec!["a\n", "\n"]);
-        assert!(py_splitlines_keepends("").is_empty());
+        assert_eq!(py_splitlines_keepends(""), [] as [&str; 0]);
         assert_eq!(py_splitlines_keepends("a"), vec!["a"]);
     }
 
@@ -729,14 +779,31 @@ mod tests {
 
     #[test]
     fn front_matter_needs_a_reachable_closer_and_tolerates_a_bom() {
-        assert!(starts_front_matter(&["---\n", "a: 1\n", "---\n"]));
-        assert!(starts_front_matter(&["\u{feff}---\n", "---\n"]));
-        assert!(starts_front_matter(&["---\n", "...\n"]));
-        assert!(starts_front_matter(&["---\r\n", "---\r\n"]));
-        assert!(!starts_front_matter(&["---\n", "a: 1\n"]));
-        assert!(!starts_front_matter(&[]));
+        let opens = |lines: &[&str]| !front_matter_closers(lines).is_empty();
+        assert!(opens(&["---\n", "a: 1\n", "---\n"]));
+        assert!(opens(&["\u{feff}---\n", "---\n"]));
+        assert!(opens(&["---\n", "...\n"]));
+        assert!(opens(&["---\r\n", "---\r\n"]));
+        assert!(!opens(&["---\n", "a: 1\n"]));
+        assert!(!opens(&[]));
         // A trailing space on the opener is not `---`.
-        assert!(!starts_front_matter(&["--- \n", "---\n"]));
+        assert!(!opens(&["--- \n", "---\n"]));
+    }
+
+    #[test]
+    fn toml_front_matter_closes_only_on_plus_signs() {
+        let none: &[&str] = &[];
+        assert_eq!(
+            front_matter_closers(&["+++\n", "a = 1\n", "+++\n"]),
+            ["+++"]
+        );
+        assert_eq!(
+            front_matter_closers(&["\u{feff}+++\r\n", "+++\r\n"]),
+            ["+++"]
+        );
+        assert_eq!(front_matter_closers(&["+++\n", "a = 1\n", "---\n"]), none);
+        assert_eq!(front_matter_closers(&["+++\n", "a = 1\n", "...\n"]), none);
+        assert_eq!(front_matter_closers(&["+++\n", "a = 1\n"]), none);
     }
 
     #[test]
@@ -763,6 +830,31 @@ mod tests {
         assert_eq!(match_blockquote_prefix("> > a"), Some(4));
         assert_eq!(match_blockquote_prefix("   >   > a"), Some(9));
         assert_eq!(match_blockquote_prefix("no marker"), None);
+    }
+
+    #[test]
+    fn a_blockquote_depth_counts_markers_and_not_spaces() {
+        // The three ways of writing two levels answer alike. Four leading spaces
+        // is an indented code block and no quote, so it answers zero.
+        assert_eq!(split_blockquote_stack("> > a"), (2, "a"));
+        assert_eq!(split_blockquote_stack(">>a"), (2, "a"));
+        assert_eq!(split_blockquote_stack("   >   > a"), (2, "a"));
+        assert_eq!(split_blockquote_stack(">x"), (1, "x"));
+        assert_eq!(split_blockquote_stack("> "), (1, ""));
+        assert_eq!(split_blockquote_stack(">>> x"), (3, "x"));
+        assert_eq!(split_blockquote_stack("    > a"), (0, "    > a"));
+        assert_eq!(split_blockquote_stack("no marker"), (0, "no marker"));
+    }
+
+    #[test]
+    fn a_peel_takes_only_the_levels_asked_for() {
+        // The `>` a declaration closes on survives a one-level peel, where the
+        // whole-stack split above reads it as a second marker.
+        assert_eq!(peel_blockquote_levels("> >", 1), ">");
+        assert_eq!(peel_blockquote_levels(">>> >", 2), "> >");
+        assert_eq!(peel_blockquote_levels(">> a", 2), "a");
+        assert_eq!(peel_blockquote_levels("> a", 3), "a");
+        assert_eq!(peel_blockquote_levels("> a", 0), "> a");
     }
 
     #[test]

@@ -3,17 +3,15 @@
 
 A release is a tag, and the tag is only correct if the tree it names already
 says so everywhere. The files carrying the number are not alike: two are
-package manifests, two are lockfiles derived from them, and the rest are pins
-that a consumer resolves -- the readme snippets somebody copies, and the
-`uses:` line in each reusable workflow that runs the action.
+package manifests, two are lockfiles derived from them, and the rest are the
+readme snippets a consumer copies. The reusable workflows carry no number:
+they reach the action through `$/`, at the commit they were read from.
 
-That last one is why this script exists rather than a sentence in
-CONTRIBUTING. The releasing section named the two manifests and stopped there,
-so `v0.1.1` shipped with the propose pin still reading `v0.1.0` -- against the
-comment directly above it, which states that the pin and the tag agree because
-the file carrying the line came from that tag. A consumer calling the workflow
-at `v0.1.1` got the previous release's action. Nothing was red, because nothing
-was looking.
+This script exists rather than a sentence in CONTRIBUTING because the
+releasing section named the two manifests and stopped there, so `v0.1.1`
+shipped with a reusable workflow's pin still reading `v0.1.0`. A consumer
+calling the workflow at `v0.1.1` got the previous release's action. Nothing
+was red, because nothing was looking.
 
 So the list of sites lives here, where it runs, instead of in prose where it
 rotted. Every site is required to match: a file that moves, or a line that
@@ -42,12 +40,9 @@ REPO = Path(__file__).resolve().parent.parent
 # renderings are literal, so nothing here is a regex a stray character could
 # widen -- a pin is replaced exactly or the run fails.
 SITES: tuple[tuple[str, str], ...] = (
-    ('pyproject.toml', "version = '{v}'"),
-    ('Cargo.toml', 'version = "{v}"'),
+    ('pyproject.toml', 'version = "{v}"'),
+    ('Cargo.toml', "version = '{v}'"),
     ('README.md', 'v{v}'),
-    ('.github/workflows/unwrap-propose.yml', 'markdown-prose-hooks@v{v}'),
-    ('.github/workflows/unwrap-pr-body-check.yml', 'markdown-prose-hooks@v{v}'),
-    ('.github/workflows/unwrap-pr-body.yml', 'markdown-prose-hooks@v{v}'),
 )
 
 # Derived from the manifests rather than edited, so they cannot disagree with
@@ -76,7 +71,7 @@ LOCKED = re.compile(r'^name = "markdown-prose-hooks"\nversion = "(.+)"$', re.MUL
 def current_version() -> str:
     """Read the version the tree currently names, from the Python manifest."""
     text = (REPO / 'pyproject.toml').read_text(encoding='utf-8')
-    match = re.search(r"^version = '(.+)'$", text, re.MULTILINE)
+    match = re.search(r'^version = "(.+)"$', text, re.MULTILINE)
     if match is None:
         raise SystemExit('pyproject.toml carries no version line')
     return match.group(1)

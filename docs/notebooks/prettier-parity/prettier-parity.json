@@ -1,0 +1,48 @@
+{
+  "prettier_version": "3.10.3",
+  "corpus_cases": 125,
+  "cases_declared_unchanged": 57,
+  "axis_1_prose_joining": {
+    "cases": 62,
+    "agree": 41
+  },
+  "axis_2_ignore_directives": {
+    "cases": 63,
+    "marker_inert": {
+      "cases": 37,
+      "agree": 20
+    },
+    "marker_active_as_written": {
+      "cases": 26,
+      "agree": 2
+    },
+    "marker_active_translated": {
+      "cases": 26,
+      "agree": 24
+    }
+  },
+  "axis_3_line_endings": {
+    "cases": 4,
+    "tool_preserves_crlf": 4,
+    "prettier_preserves_crlf": 0
+  },
+  "overall": {
+    "agree": 63,
+    "disagree": 62,
+    "same_document_broken_differently": 61,
+    "prettier_joined_more": 61,
+    "prettier_joined_less": 0,
+    "structurally_different": 1,
+    "raw_byte_identical": 41,
+    "declined_by_tool": 57,
+    "declined_but_prettier_rewrites": 37
+  },
+  "disagreement_examples": [
+    "a-quoted-multiline-directive-exempts-the-quoted-paragraph",
+    "bare-pipe-stays-wrapped",
+    "a-deeper-quoted-badge-line-stays-in-the-run",
+    "bold-label-rows-are-preserved",
+    "inline-speaker-turns-keep-their-boundaries",
+    "a-kelvin-sign-folds-into-an-html-closing-tag"
+  ]
+}

@@ -38,8 +38,12 @@ permissions:
   contents: read
 
 jobs:
+  # Installs and runs the toolchains under the read-only token. Only `push` holds
+  # the installation token, and it runs nothing but this repository's own script.
   generate:
     runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.target.outputs.tag }}
     steps:
       # This ref, and there is no input to say otherwise, because the generator
       # and its templates live in this tree: checking out an older tag would run
@@ -47,7 +51,9 @@ jobs:
       # existed carries none at all. The version comes from the manifests for the
       # same reason `action.yml` reads it there -- a ref can be a branch or a
       # commit, while a release is named after a version.
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Resolve the version being mirrored
         id: target
@@ -74,8 +80,12 @@ jobs:
           fi
           echo "tag=v${version}" >>"${GITHUB_OUTPUT}"
           echo "version=${version}" >>"${GITHUB_OUTPUT}"
-      - uses: astral-sh/setup-uv@v10.0.1
-      - uses: dtolnay/rust-toolchain@1.86.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Install Rust 1.86.0
+        shell: bash
+        run: |
+          rustup toolchain install 1.86.0 --profile minimal
+          rustup default 1.86.0
 
       - name: Generate both mirrors
         shell: bash
@@ -83,11 +93,9 @@ jobs:
           VERSION: ${{ steps.target.outputs.version }}
         run: |
           set -euo pipefail
-          # `--no-project` on both script invocations in this job. Neither takes
-          # a dependency outside the standard library, and without the flag `uv
-          # run` syncs the project's default dependency group anyway -- putting
-          # pytest, pre-commit and the notebook's tooling into a job that mints
-          # an installation token with write access to both mirrors.
+          # `--no-project`: the generator takes nothing outside the standard
+          # library, and without the flag `uv run` syncs the project's default
+          # dependency group anyway.
           #
           # Retried as a whole, because the one network call inside it is
           # `cargo generate-lockfile` resolving this version from crates.io, and
@@ -104,15 +112,48 @@ jobs:
           done
           find mirrors-out -type f | sort
 
-      - uses: actions/create-github-app-token@v3
+      # tar keeps the trees exact, dotfiles such as `.pre-commit-hooks.yaml`
+      # included; an artifact leaves hidden files out by default.
+      - name: Pack the mirrors
+        run: tar -cf mirrors.tar mirrors-out
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mirrors
+          path: mirrors.tar
+          if-no-files-found: error
+
+  push:
+    needs: generate
+    runs-on: ubuntu-latest
+    steps:
+      # The commit `generate` built from, which the push names as the source.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: mirrors
+
+      - name: Unpack the mirrors
+        run: tar -xf mirrors.tar
+
+      # push_mirror.py uses only the standard library, so the newest Python 3 runs it.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.x'
+
+      - uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         id: app
         with:
-          app-id: ${{ vars.MIRROR_APP_ID }}
+          client-id: ${{ vars.MIRROR_APP_CLIENT_ID }}
           private-key: ${{ secrets.MIRROR_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
           # Scoped to the two it writes. An installation token is already
           # short-lived; naming the repositories keeps it narrow as well.
           repositories: markdown-prose-hooks-py,markdown-prose-hooks-rs
+          permission-contents: write
 
       - name: Push each mirror
         shell: bash
@@ -122,7 +163,7 @@ jobs:
           OWNER: ${{ github.repository_owner }}
           SOURCE: ${{ github.repository }}
           EVENT: ${{ github.event_name }}
-          TAG: ${{ steps.target.outputs.tag }}
+          TAG: ${{ needs.generate.outputs.tag }}
         run: |
           set -euo pipefail
           source_sha="$(git rev-parse HEAD)"
@@ -139,7 +180,7 @@ jobs:
           fi
 
           for kind in py rs; do
-            uv run --no-project python scripts/push_mirror.py \
+            python scripts/push_mirror.py \
               --repository "${OWNER}/markdown-prose-hooks-${kind}" \
               --tree "mirrors-out/${kind}" \
               --tag "${TAG}" \
